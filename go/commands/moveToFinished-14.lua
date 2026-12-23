@@ -309,7 +309,7 @@ local function fetchNextJob(waitKey, activeKey, prioritizedKey, eventStreamKey,
     if isPausedOrMaxed then
         return {0, 0, 0, 0}
     end
-    local limiterDuration = (opts['limiter'] and opts['limiter']['duration']) or rateLimitDuration
+    local limiterDuration = rateLimitDuration or (opts['limiter'] and opts['limiter']['duration'])
     local jobId = rcall("RPOPLPUSH", waitKey, activeKey)
     if jobId then
         -- Markers in waitlist DEPRECATED in v5: Remove in v6.
@@ -571,7 +571,7 @@ local function _moveParentToWait(parentPrefix, parentId, emitEvent)
     rcall("XADD", parentEventStream, "*", "event", "waiting", "jobId", parentId, "prev", "waiting-children")
   end
 end
-local function removeParentDependencyKey(jobKey, hard, parentKey, baseKey, debounceId)
+local function removeParentDependencyKey(jobKey, hard, parentKey, baseKey)
   if parentKey then
     local parentDependenciesKey = parentKey .. ":dependencies"
     local result = rcall("SREM", parentDependenciesKey, jobKey)
@@ -584,11 +584,10 @@ local function removeParentDependencyKey(jobKey, hard, parentKey, baseKey, debou
         if numRemovedElements == 1 then
           if hard then -- remove parent in same queue
             if parentPrefix == baseKey then
-              removeParentDependencyKey(parentKey, hard, nil, baseKey, nil)
+              local parentDeduplicationId = rcall("HGET", parentKey, "deid")
+              removeParentDependencyKey(parentKey, hard, nil, baseKey)
               removeJobKeys(parentKey)
-              if debounceId then
-                rcall("DEL", parentPrefix .. "de:" .. debounceId)
-              end
+              removeDeduplicationKeyIfNeededOnRemoval(parentPrefix, parentId, parentDeduplicationId)
             else
               _moveParentToWait(parentPrefix, parentId)
             end
@@ -600,8 +599,7 @@ local function removeParentDependencyKey(jobKey, hard, parentKey, baseKey, debou
       return true
     end
   else
-    local parentAttributes = rcall("HMGET", jobKey, "parentKey", "deid")
-    local missedParentKey = parentAttributes[1]
+    local missedParentKey = rcall("HGET", jobKey, "parentKey")
     if( (type(missedParentKey) == "string") and missedParentKey ~= ""
       and (rcall("EXISTS", missedParentKey) == 1)) then
       local parentDependenciesKey = missedParentKey .. ":dependencies"
@@ -615,11 +613,10 @@ local function removeParentDependencyKey(jobKey, hard, parentKey, baseKey, debou
           if numRemovedElements == 1 then
             if hard then
               if parentPrefix == baseKey then
-                removeParentDependencyKey(missedParentKey, hard, nil, baseKey, nil)
+                local parentDeduplicationId = rcall("HGET", missedParentKey, "deid")
+                removeParentDependencyKey(missedParentKey, hard, nil, baseKey)
                 removeJobKeys(missedParentKey)
-                if parentAttributes[2] then
-                  rcall("DEL", parentPrefix .. "de:" .. parentAttributes[2])
-                end
+                removeDeduplicationKeyIfNeededOnRemoval(parentPrefix, parentId, parentDeduplicationId)
               else
                 _moveParentToWait(parentPrefix, parentId)
               end
@@ -995,7 +992,7 @@ if rcall("EXISTS", jobIdKey) == 1 then -- Make sure job exists
             -- TODO: when a child is removed when finished, result or failure in parent
             -- must not be deleted, those value references should be deleted when the parent
             -- is deleted
-            removeParentDependencyKey(jobIdKey, false, parentKey, jobAttributes[3])
+            removeParentDependencyKey(jobIdKey, false, parentKey, prefix)
         end
     end
     rcall("XADD", eventStreamKey, "*", "event", ARGV[5], "jobId", jobId, ARGV[3], ARGV[4], "prev", "active")

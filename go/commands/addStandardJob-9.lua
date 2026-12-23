@@ -32,6 +32,7 @@
             [7]  parent? {id, queueKey}
             [8]  repeat job key
             [9] deduplication key
+            [10] defer parent release (flow inserts)
       ARGV[2] Json stringified job data
       ARGV[3] msgpacked options
       Output:
@@ -52,6 +53,7 @@ local parentKey = args[5]
 local parent = args[7]
 local repeatJobKey = args[8]
 local deduplicationKey = args[9]
+local deferParentRelease = args[10]
 local parentData
 -- Includes
 --[[
@@ -74,6 +76,70 @@ end
   Function to debounce a job.
 ]]
 -- Includes
+--[[
+  Adds a delayed job to the queue by doing the following:
+    - Creates a new job key with the job data.
+    - adds to delayed zset.
+    - Emits a global event 'delayed' if the job is delayed.
+]]
+-- Includes
+--[[
+  Add delay marker if needed.
+]]
+-- Includes
+--[[
+  Function to return the next delayed job timestamp.
+]]
+local function getNextDelayedTimestamp(delayedKey)
+  local result = rcall("ZRANGE", delayedKey, 0, 0, "WITHSCORES")
+  if #result then
+    local nextTimestamp = tonumber(result[2])
+    if nextTimestamp ~= nil then
+      return nextTimestamp / 0x1000
+    end
+  end
+end
+local function addDelayMarkerIfNeeded(markerKey, delayedKey)
+  local nextTimestamp = getNextDelayedTimestamp(delayedKey)
+  if nextTimestamp ~= nil then
+    -- Replace the score of the marker with the newest known
+    -- next timestamp.
+    rcall("ZADD", markerKey, nextTimestamp, "1")
+  end
+end
+--[[
+  Bake in the job id first 12 bits into the timestamp
+  to guarantee correct execution order of delayed jobs
+  (up to 4096 jobs per given timestamp or 4096 jobs apart per timestamp)
+  WARNING: Jobs that are so far apart that they wrap around will cause FIFO to fail
+]]
+local function getDelayedScore(delayedKey, timestamp, delay)
+  local delayedTimestamp = (delay > 0 and (tonumber(timestamp) + delay)) or tonumber(timestamp)
+  local minScore = delayedTimestamp * 0x1000
+  local maxScore = (delayedTimestamp + 1 ) * 0x1000 - 1
+  local result = rcall("ZREVRANGEBYSCORE", delayedKey, maxScore,
+    minScore, "WITHSCORES","LIMIT", 0, 1)
+  if #result then
+    local currentMaxScore = tonumber(result[2])
+    if currentMaxScore ~= nil then
+      if currentMaxScore >= maxScore then
+        return maxScore, delayedTimestamp
+      else
+        return currentMaxScore + 1, delayedTimestamp
+      end
+    end
+  end
+  return minScore, delayedTimestamp
+end
+local function addDelayedJob(jobId, delayedKey, eventsKey, timestamp,
+  maxEvents, markerKey, delay)
+  local score, delayedTimestamp = getDelayedScore(delayedKey, timestamp, tonumber(delay))
+  rcall("ZADD", delayedKey, score, jobId)
+  rcall("XADD", eventsKey, "MAXLEN", "~", maxEvents, "*", "event", "delayed",
+    "jobId", jobId, "delay", delayedTimestamp)
+  -- mark that a delayed job is available
+  addDelayMarkerIfNeeded(markerKey, delayedKey)
+end
 --[[
   Function to deduplicate a job.
 ]]
@@ -255,7 +321,7 @@ local function removeDelayedJob(delayedKey, deduplicationKey, eventsKey, maxEven
     return false
 end
 local function deduplicateJob(deduplicationOpts, jobId, delayedKey, deduplicationKey, eventsKey, maxEvents,
-    prefix, jobName, jobData, fullOpts, parentKey, parentData, parentDependenciesKey, repeatJobKey)
+    prefix, jobName, jobData, fullOpts, parentKey, parentData, parentDependenciesKey, repeatJobKey, timestamp)
     local deduplicationId = deduplicationOpts and deduplicationOpts['id']
     if deduplicationId then
         if deduplicationOpts['replace'] then
@@ -298,9 +364,17 @@ local function deduplicateJob(deduplicationOpts, jobId, delayedKey, deduplicatio
                 return
             end
         else
-            return deduplicateJobWithoutReplace(deduplicationId, deduplicationOpts,
+            local currentDeduplicatedJobId = deduplicateJobWithoutReplace(deduplicationId, deduplicationOpts,
                 jobId, deduplicationKey, eventsKey, maxEvents, prefix, jobName, jobData, fullOpts,
                 parentKey, parentData, parentDependenciesKey, repeatJobKey)
+            if currentDeduplicatedJobId and deduplicationOpts['reschedule'] and
+                rcall('ZSCORE', delayedKey, currentDeduplicatedJobId) then
+                local delay = tonumber(fullOpts['delay']) or 0
+                rcall('HSET', prefix .. currentDeduplicatedJobId, 'delay', delay)
+                addDelayedJob(currentDeduplicatedJobId, delayedKey, eventsKey, timestamp,
+                    maxEvents, prefix .. 'marker', delay)
+            end
+            return currentDeduplicatedJobId
         end
     end
 end
@@ -324,6 +398,12 @@ end
     is already completed and about to be ignored. The parent must get its
     dependencies updated to avoid the parent job being stuck forever in 
     the waiting-children state.
+    When "deferParentRelease" is true (flow inserts), the parent is *not*
+    moved out of waiting-children here: the remaining children of the flow
+    have not been inserted yet, so the parent would be released too early.
+    Only the processed dependency is recorded; releasing the parent is
+    validated by "releaseParentIfNoPendingDependencies" once the whole flow
+    has been added.
 ]]
 -- Includes
 --[[
@@ -343,30 +423,6 @@ end
   Move parent to a wait status (wait, prioritized or delayed)
 ]]
 -- Includes
---[[
-  Add delay marker if needed.
-]]
--- Includes
---[[
-  Function to return the next delayed job timestamp.
-]]
-local function getNextDelayedTimestamp(delayedKey)
-  local result = rcall("ZRANGE", delayedKey, 0, 0, "WITHSCORES")
-  if #result then
-    local nextTimestamp = tonumber(result[2])
-    if nextTimestamp ~= nil then
-      return nextTimestamp / 0x1000
-    end
-  end
-end
-local function addDelayMarkerIfNeeded(markerKey, delayedKey)
-  local nextTimestamp = getNextDelayedTimestamp(delayedKey)
-  if nextTimestamp ~= nil then
-    -- Replace the score of the marker with the newest known
-    -- next timestamp.
-    rcall("ZADD", markerKey, nextTimestamp, "1")
-  end
-end
 --[[
   Function to add job considering priority.
 ]]
@@ -454,13 +510,18 @@ local function updateParentDepsIfNeeded(parentKey, parentQueueKey, parentDepende
 end
 local function updateExistingJobsParent(parentKey, parent, parentData,
                                         parentDependenciesKey, completedKey,
-                                        jobIdKey, jobId, timestamp)
+                                        jobIdKey, jobId, timestamp,
+                                        deferParentRelease)
     if parentKey ~= nil then
         if rcall("ZSCORE", completedKey, jobId) then
             local returnvalue = rcall("HGET", jobIdKey, "returnvalue")
-            updateParentDepsIfNeeded(parentKey, parent['queueKey'],
-                                     parentDependenciesKey, parent['id'],
-                                     jobIdKey, returnvalue, timestamp)
+            if deferParentRelease then
+                rcall("HSET", parentKey .. ":processed", jobIdKey, returnvalue)
+            else
+                updateParentDepsIfNeeded(parentKey, parent['queueKey'],
+                                         parentDependenciesKey, parent['id'],
+                                         jobIdKey, returnvalue, timestamp)
+            end
         else
             if parentDependenciesKey ~= nil then
                 rcall("SADD", parentDependenciesKey, jobIdKey)
@@ -470,15 +531,20 @@ local function updateExistingJobsParent(parentKey, parent, parentData,
     end
 end
 local function handleDuplicatedJob(jobKey, jobId, currentParentKey, currentParent,
-  parentData, parentDependenciesKey, completedKey, eventsKey, maxEvents, timestamp)
+  parentData, parentDependenciesKey, completedKey, eventsKey, maxEvents, timestamp,
+  deferParentRelease)
   local existedParentKey = rcall("HGET", jobKey, "parentKey")
-  if not existedParentKey or existedParentKey == currentParentKey then
+  if not existedParentKey or existedParentKey == currentParentKey
+     or rcall("EXISTS", existedParentKey) == 0 then
     updateExistingJobsParent(currentParentKey, currentParent, parentData,
       parentDependenciesKey, completedKey, jobKey,
-      jobId, timestamp)
+      jobId, timestamp, deferParentRelease)
   else
     if currentParentKey ~= nil and currentParentKey ~= existedParentKey
       and (rcall("EXISTS", existedParentKey) == 1) then
+      if deferParentRelease then
+        rcall("HSET", currentParentKey, "flowAttachmentFailed", "1")
+      end
       return -7
     end
   end
@@ -533,12 +599,12 @@ else
     if rcall("EXISTS", jobIdKey) == 1 then
         return handleDuplicatedJob(jobIdKey, jobId, parentKey, parent,
             parentData, parentDependenciesKey, KEYS[5], eventsKey,
-            maxEvents, timestamp)
+            maxEvents, timestamp, deferParentRelease)
     end
 end
 local deduplicationJobId = deduplicateJob(opts['de'], jobId, KEYS[6],
   deduplicationKey, eventsKey, maxEvents, args[1], args[3], ARGV[2], opts,
-  parentKey, parentData, parentDependenciesKey, repeatJobKey)
+  parentKey, parentData, parentDependenciesKey, repeatJobKey, timestamp)
 if deduplicationJobId then
   return deduplicationJobId
 end
