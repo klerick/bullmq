@@ -262,20 +262,66 @@ type flowCmd struct {
 	parentKey string // for the error message when the parent is genuinely missing
 }
 
+// flowParent is a parent touched by a flow insert, released (or not) once the
+// whole tree is in the transaction.
+type flowParent struct {
+	key      string // the parent's job key
+	queueKey string // its queue's qualified name, e.g. "bull:user"
+	id       string
+}
+
+// flowTx collects what one attempt queues: the add of every node, and every
+// distinct parent, in insertion order.
+type flowTx struct {
+	cmds    []*flowCmd
+	parents []flowParent
+	seen    map[string]bool
+}
+
+func (tx *flowTx) addParent(p *ParentOptions, key string) {
+	if p == nil || key == "" || tx.seen[key] {
+		return
+	}
+	tx.seen[key] = true
+	tx.parents = append(tx.parents, flowParent{key: key, queueKey: p.Queue, id: p.ID})
+}
+
 // addTree runs one attempt: the whole tree in a single MULTI.
+//
+// Every add defers its parent's release, and each parent is then validated at the
+// end of the same transaction (upstream #4944, redis-queue-backend.ts addFlow):
+// the adds run one after another, so a child that already exists and is completed
+// would otherwise release its parent while the siblings queued after it are not
+// in the parent's dependencies yet.
 func (fp *FlowProducer) addTree(ctx context.Context, flow *FlowJob, plan *flowPlan) (*JobNode, error) {
 	var tree *JobNode
-	var cmds []*flowCmd
+	tx := &flowTx{seen: make(map[string]bool)}
+	var releases []*redis.Cmd
 	if _, err := fp.conn.client.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
 		var e error
-		tree, e = fp.addNode(ctx, pipe, &cmds, flow, nil, plan)
-		return e
-	}); err != nil {
+		tree, e = fp.addNode(ctx, pipe, tx, flow, nil, plan)
+		if e != nil {
+			return e
+		}
+		sc := newScripts(fp.conn, fp.prefix, flow.QueueName) // the release script takes explicit keys
+		now := nowMillis()
+		for _, p := range tx.parents {
+			releases = append(releases, sc.enqueueReleaseParent(ctx, pipe, p.key, p.queueKey, p.id, now))
+		}
+		return nil
+	}); err != nil && err != redis.Nil {
+		// The release script replies nil, which go-redis reports as redis.Nil;
+		// the adds always reply with a value, and each command is checked below.
 		return nil, err
 	}
+	for _, cmd := range releases {
+		if err := cmd.Err(); err != nil && err != redis.Nil {
+			return nil, err
+		}
+	}
 
-	byNode := make(map[*JobNode]*flowCmd, len(cmds))
-	for _, rec := range cmds {
+	byNode := make(map[*JobNode]*flowCmd, len(tx.cmds))
+	for _, rec := range tx.cmds {
 		byNode[rec.node] = rec
 	}
 	return resolveFlowResults(tree, byNode)
@@ -322,7 +368,7 @@ func resolveFlowResults(node *JobNode, byNode map[*JobNode]*flowCmd) (*JobNode, 
 // addNode recursively adds a node and its children, threading parentOpts downward.
 // Flow jobs get a generated id up-front so children can reference the parent before
 // the pipeline executes.
-func (fp *FlowProducer) addNode(ctx context.Context, pipe redis.Pipeliner, cmds *[]*flowCmd, node *FlowJob, parent *ParentOptions, plan *flowPlan) (*JobNode, error) {
+func (fp *FlowProducer) addNode(ctx context.Context, pipe redis.Pipeliner, tx *flowTx, node *FlowJob, parent *ParentOptions, plan *flowPlan) (*JobNode, error) {
 	prefix := node.Prefix
 	if prefix == "" {
 		prefix = fp.prefix
@@ -355,6 +401,7 @@ func (fp *FlowProducer) addNode(ctx context.Context, pipe redis.Pipeliner, cmds 
 		if span != nil {
 			span.SetAttributes(map[string]any{"bullmq.queue": node.QueueName, "bullmq.job.name": node.Name, "bullmq.job.id": job.ID})
 		}
+		tx.addParent(opts.Parent, job.ParentKey)
 
 		if len(node.Children) > 0 {
 			cmd, err := sc.enqueueAddParentJob(ctx, pipe, job)
@@ -362,12 +409,12 @@ func (fp *FlowProducer) addNode(ctx context.Context, pipe redis.Pipeliner, cmds 
 				return err
 			}
 			out = &JobNode{Job: job}
-			*cmds = append(*cmds, &flowCmd{cmd: cmd, node: out, jobID: job.ID, parentKey: job.ParentKey})
+			tx.cmds = append(tx.cmds, &flowCmd{cmd: cmd, node: out, jobID: job.ID, parentKey: job.ParentKey})
 
 			childParent := &ParentOptions{ID: job.ID, Queue: sc.keys.QualifiedName()}
 			children := make([]*JobNode, 0, len(node.Children))
 			for _, child := range node.Children {
-				cn, err := fp.addNode(ctx, pipe, cmds, child, childParent, plan)
+				cn, err := fp.addNode(ctx, pipe, tx, child, childParent, plan)
 				if err != nil {
 					return err
 				}
@@ -377,12 +424,12 @@ func (fp *FlowProducer) addNode(ctx context.Context, pipe redis.Pipeliner, cmds 
 			return nil
 		}
 
-		cmd, err := sc.enqueueAddJob(ctx, pipe, job)
+		cmd, err := sc.enqueueAddJob(ctx, pipe, job, true)
 		if err != nil {
 			return err
 		}
 		out = &JobNode{Job: job}
-		*cmds = append(*cmds, &flowCmd{cmd: cmd, node: out, jobID: job.ID, parentKey: job.ParentKey})
+		tx.cmds = append(tx.cmds, &flowCmd{cmd: cmd, node: out, jobID: job.ID, parentKey: job.ParentKey})
 		return nil
 	})
 	if err != nil {

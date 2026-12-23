@@ -454,7 +454,7 @@ func (q *Queue) addBulkOnce(ctx context.Context, specs []BulkJob) (_ []*Job, app
 			}
 			q.tel.injectTM(ctx, job.opts) // every job of the bulk continues the addBulk span
 			jobs[i] = job
-			cmd, e := q.scripts.enqueueAddJob(ctx, pipe, job)
+			cmd, e := q.scripts.enqueueAddJob(ctx, pipe, job, false)
 			if e != nil {
 				return e
 			}

@@ -51,6 +51,8 @@ var boundScriptKeys = map[string]int{
 	"updateJobScheduler":   12,
 	"getJobScheduler":      1,
 	"removeJobScheduler":   3,
+
+	"releaseParentIfNoPendingDependencies": 2,
 }
 
 func TestBoundScriptsMatchEmbeddedKeyCounts(t *testing.T) {

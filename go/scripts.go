@@ -46,9 +46,13 @@ func (s *scripts) runVoid(ctx context.Context, name string, keys []string, args 
 }
 
 // addJobArgs builds the three ARGV values shared by all add-scripts:
-// [ pack(argsArray), jsonData, pack(encodedOpts) ]. The 9-element argsArray layout
-// is the cross-port contract (see addStandardJob-9.lua and TS scripts.ts::addJob).
-func (s *scripts) addJobArgs(job *Job) ([]any, error) {
+// [ pack(argsArray), jsonData, pack(encodedOpts) ]. The 10-element argsArray
+// layout is the cross-port contract (see addStandardJob-9.lua and
+// redis-queue-backend.ts addJobArgs). deferParentRelease is set for every add of
+// a flow insert: an already-completed child then only records its result in the
+// parent instead of releasing it, because the parent's later children are not in
+// its dependencies yet (upstream #4944); the flow releases it at the end.
+func (s *scripts) addJobArgs(job *Job, deferParentRelease bool) ([]any, error) {
 	jsonData, err := marshalJSON(job.Data)
 	if err != nil {
 		return nil, err
@@ -61,7 +65,7 @@ func (s *scripts) addJobArgs(job *Job) ([]any, error) {
 		return nil, err
 	}
 
-	var parentKey, parentDepsKey, parent, repeatJobKey, dedupKey any
+	var parentKey, parentDepsKey, parent, repeatJobKey, dedupKey, deferRelease any
 	if job.ParentKey != "" {
 		parentKey = job.ParentKey
 		parentDepsKey = job.ParentKey + ":dependencies"
@@ -75,6 +79,9 @@ func (s *scripts) addJobArgs(job *Job) ([]any, error) {
 	if job.DeduplicationID != "" {
 		dedupKey = s.keys.Get("de") + ":" + job.DeduplicationID
 	}
+	if deferParentRelease {
+		deferRelease = 1
+	}
 
 	argsArray := []any{
 		s.keys.KeyPrefix(), // [1] key prefix (trailing colon)
@@ -86,6 +93,7 @@ func (s *scripts) addJobArgs(job *Job) ([]any, error) {
 		parent,             // [7] parent {id, queueKey}?
 		repeatJobKey,       // [8] repeat job key?
 		dedupKey,           // [9] deduplication key?
+		deferRelease,       // [10] defer parent release (flow inserts)?
 	}
 	packedArgs, err := packMsgpack(argsArray)
 	if err != nil {
@@ -161,7 +169,7 @@ func (s *scripts) addPrioritizedJob(ctx context.Context, job *Job) (string, erro
 }
 
 func (s *scripts) execAdd(ctx context.Context, script string, keys []string, job *Job) (string, error) {
-	args, err := s.addJobArgs(job)
+	args, err := s.addJobArgs(job, false)
 	if err != nil {
 		return "", err
 	}
@@ -174,8 +182,9 @@ func (s *scripts) execAdd(ctx context.Context, script string, keys []string, job
 
 // enqueueAddJob queues a leaf-job add on the given scripter (e.g. a pipeline) and
 // returns the pending command; the result is read after the pipeline executes.
-func (s *scripts) enqueueAddJob(ctx context.Context, scripter redis.Scripter, job *Job) (*redis.Cmd, error) {
-	args, err := s.addJobArgs(job)
+// inFlow defers the parent's release (see addJobArgs).
+func (s *scripts) enqueueAddJob(ctx context.Context, scripter redis.Scripter, job *Job, inFlow bool) (*redis.Cmd, error) {
+	args, err := s.addJobArgs(job, inFlow)
 	if err != nil {
 		return nil, err
 	}
@@ -184,13 +193,24 @@ func (s *scripts) enqueueAddJob(ctx context.Context, scripter redis.Scripter, jo
 }
 
 // enqueueAddParentJob queues a parent-job add (goes into waiting-children) on the
-// given scripter.
+// given scripter. Parent jobs are only added by flows, so the release of their own
+// parent is always deferred.
 func (s *scripts) enqueueAddParentJob(ctx context.Context, scripter redis.Scripter, job *Job) (*redis.Cmd, error) {
-	args, err := s.addJobArgs(job)
+	args, err := s.addJobArgs(job, true)
 	if err != nil {
 		return nil, err
 	}
 	return s.conn.scripts["addParentJob"].Run(ctx, scripter, s.parentJobKeys(), args...), nil
+}
+
+// enqueueReleaseParent queues releaseParentIfNoPendingDependencies-2.lua for one
+// parent touched by a flow insert, after all of the flow's adds: it moves the
+// parent out of waiting-children if no dependency is pending, and is a no-op
+// otherwise. The keys are explicit, so it does not depend on this queue's keys.
+// Ported from redis-queue-backend.ts addFlow.
+func (s *scripts) enqueueReleaseParent(ctx context.Context, scripter redis.Scripter, parentKey, parentQueueKey, parentID string, timestamp int64) *redis.Cmd {
+	keys := []string{parentKey, parentKey + ":dependencies"}
+	return s.conn.scripts["releaseParentIfNoPendingDependencies"].Run(ctx, scripter, keys, parentQueueKey, parentID, timestamp)
 }
 
 // parseAddResult turns an add-script reply into a job id, or a typed error for a

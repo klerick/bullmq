@@ -102,9 +102,9 @@ func TestFlowProducerAddNodeInjectsTM(t *testing.T) {
 		Name: "parent", QueueName: "flow-parent",
 		Children: []*FlowJob{{Name: "child", QueueName: "flow-child"}},
 	}
-	var cmds []*flowCmd
+	tx := &flowTx{seen: make(map[string]bool)}
 	plan := newFlowPlan(flow, nil)
-	tree, err := fp.addNode(context.Background(), client.Pipeline(), &cmds, flow, nil, plan)
+	tree, err := fp.addNode(context.Background(), client.Pipeline(), tx, flow, nil, plan)
 	if err != nil {
 		t.Fatalf("addNode: %v", err)
 	}
