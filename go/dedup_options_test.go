@@ -13,11 +13,12 @@ import (
 func TestDeduplicationOptionsPacking(t *testing.T) {
 	full := mustNewJob(t, nil, "task", nil, &JobOptions{
 		Deduplication: &DeduplicationOptions{
-			ID: "k", TTL: 5000, Extend: true, Replace: true, KeepLastIfActive: true,
+			ID: "k", TTL: 5000, Extend: true, Replace: true, Reschedule: true, KeepLastIfActive: true,
 		},
 	})
 	want := map[string]any{
-		"id": "k", "ttl": int64(5000), "extend": true, "replace": true, "keepLastIfActive": true,
+		"id": "k", "ttl": int64(5000), "extend": true, "replace": true, "reschedule": true,
+		"keepLastIfActive": true,
 	}
 	if got := full.opts["deduplication"]; !reflect.DeepEqual(got, want) {
 		t.Errorf("deduplication = %v, want %v", got, want)

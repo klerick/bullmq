@@ -39,6 +39,12 @@ type DeduplicationOptions struct {
 	// Not available inside a flow (ErrDeduplicationReplaceInFlow).
 	Replace bool
 
+	// Reschedule moves a holder that is still delayed to this add's delay,
+	// measured from this add, keeping the holder's id and data; no delay means
+	// zero. Independent of Extend, and ignored when Replace is set. Added upstream
+	// in #5048 (src/types/deduplication-options.ts).
+	Reschedule bool
+
 	// KeepLastIfActive parks an add that arrives while the holder is *active*, and
 	// turns it into a real job once that one finishes. Without it such an add is
 	// dropped: the running job may already have read its input, so the update would
@@ -434,6 +440,9 @@ func buildOptsMap(o *JobOptions, failurePolicy []parentFailureOption) map[string
 		}
 		if o.Deduplication.Replace {
 			de["replace"] = true
+		}
+		if o.Deduplication.Reschedule {
+			de["reschedule"] = true
 		}
 		if o.Deduplication.KeepLastIfActive {
 			de["keepLastIfActive"] = true

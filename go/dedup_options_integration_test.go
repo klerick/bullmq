@@ -246,3 +246,71 @@ func TestDeduplicationReplaceOnDelayedJob(t *testing.T) {
 		t.Errorf("kept job data = %v, want the new payload", kept.Data)
 	}
 }
+
+// Reschedule (upstream #5048) moves a holder that is still delayed to the incoming
+// add's delay, measured from the incoming add, and keeps the holder's id and data;
+// the add returns the holder's id as any deduplicated add does. Without it the
+// holder keeps its original delay.
+func TestDeduplicationRescheduleMovesDelayedHolder(t *testing.T) {
+	client := requireRedis(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := client.FlushDB(ctx).Err(); err != nil {
+		t.Fatalf("flushdb: %v", err)
+	}
+
+	q, err := NewQueue("dedup-resched", WithClient(client))
+	if err != nil {
+		t.Fatalf("NewQueue: %v", err)
+	}
+	defer q.Close()
+
+	holder, err := q.Add(ctx, "task", map[string]any{"v": 1}, &JobOptions{
+		Delay: 60_000, Deduplication: &DeduplicationOptions{ID: "k"},
+	})
+	if err != nil {
+		t.Fatalf("Add holder: %v", err)
+	}
+
+	// Without Reschedule the holder's delay does not move.
+	same, err := q.Add(ctx, "task", map[string]any{"v": 2}, &JobOptions{
+		Delay: 1_000, Deduplication: &DeduplicationOptions{ID: "k"},
+	})
+	if err != nil {
+		t.Fatalf("Add plain duplicate: %v", err)
+	}
+	if same.ID != holder.ID {
+		t.Fatalf("plain duplicate id = %q, want the holder's %q", same.ID, holder.ID)
+	}
+	if d, _ := client.HGet(ctx, q.keys.JobKey(holder.ID), "delay").Result(); d != "60000" {
+		t.Errorf("delay after a plain duplicate = %q, want 60000", d)
+	}
+
+	before := nowMillis()
+	moved, err := q.Add(ctx, "task", map[string]any{"v": 3}, &JobOptions{
+		Delay: 1_000, Deduplication: &DeduplicationOptions{ID: "k", Reschedule: true},
+	})
+	if err != nil {
+		t.Fatalf("Add rescheduling duplicate: %v", err)
+	}
+	if moved.ID != holder.ID {
+		t.Fatalf("rescheduling duplicate id = %q, want the holder's %q", moved.ID, holder.ID)
+	}
+	if d, _ := client.HGet(ctx, q.keys.JobKey(holder.ID), "delay").Result(); d != "1000" {
+		t.Errorf("delay after Reschedule = %q, want 1000", d)
+	}
+	score, err := client.ZScore(ctx, q.keys.Delayed(), holder.ID).Result()
+	if err != nil {
+		t.Fatalf("ZSCORE delayed: %v", err)
+	}
+	if due := int64(score) / 0x1000; due < before+1_000 || due > before+5_000 {
+		t.Errorf("holder due at %d, want about %d (now + 1s)", due, before+1_000)
+	}
+	stored, err := q.GetJob(ctx, holder.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("GetJob: %v", err)
+	}
+	if m, _ := stored.Data.(map[string]any); m == nil || toInt64(m["v"]) != 1 {
+		t.Errorf("holder data = %v, want the original {v: 1}", stored.Data)
+	}
+}
