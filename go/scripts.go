@@ -349,15 +349,21 @@ func (s *scripts) runMoveToFinished(ctx context.Context, jobID string, keys []st
 	return res, nil
 }
 
-// moveToDelayed moves an active job to the delayed set for a backoff retry.
+// moveToDelayed moves an active job to the delayed set. A backoff retry spends
+// the attempt (skipAttempt false); Job.MoveToDelayed does not (skipAttempt true),
+// as upstream's moveToDelayedArgs (redis-queue-backend.ts:1593-1640).
 // KEYS/ARGV from moveToDelayed-11.lua.
-func (s *scripts) moveToDelayed(ctx context.Context, jobID string, timestamp, delay int64, token string, fieldsToUpdate map[string]any) error {
+func (s *scripts) moveToDelayed(ctx context.Context, jobID string, timestamp, delay int64, token string, skipAttempt bool, fieldsToUpdate map[string]any) error {
 	keys := []string{
 		s.keys.Marker(), s.keys.Active(), s.keys.Prioritized(), s.keys.Delayed(),
 		s.keys.JobKey(jobID), s.keys.Events(), s.keys.Meta(), s.keys.Stalled(),
 		s.keys.Wait(), s.keys.Limiter(), s.keys.PC(),
 	}
-	args := []any{s.keys.KeyPrefix(), strconv.FormatInt(timestamp, 10), jobID, token, delay, "0"}
+	skip := "0"
+	if skipAttempt {
+		skip = "1"
+	}
+	args := []any{s.keys.KeyPrefix(), strconv.FormatInt(timestamp, 10), jobID, token, delay, skip}
 	if len(fieldsToUpdate) > 0 {
 		packed, _ := packMsgpack(objectToFlatArray(fieldsToUpdate))
 		args = append(args, packed)

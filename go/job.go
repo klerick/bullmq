@@ -541,7 +541,7 @@ func (j *Job) moveToFailed(ctx context.Context, jobErr error, fo finishOpts, fet
 		}
 		switch op {
 		case "delay":
-			if err := j.queue.scripts.moveToDelayed(ctx, j.ID, nowMillis(), retryDelay, fo.token, fields); err != nil {
+			if err := j.queue.scripts.moveToDelayed(ctx, j.ID, nowMillis(), retryDelay, fo.token, false, fields); err != nil {
 				return err
 			}
 		case "retry":
@@ -561,6 +561,24 @@ func (j *Job) moveToFailed(ctx context.Context, jobErr error, fo finishOpts, fet
 		j.AttemptsMade++ // in-memory only
 		return nil
 	})
+}
+
+// MoveToDelayed puts the job, which this worker is processing, back in the
+// delayed set until the given time, without spending an attempt: attemptsMade
+// stays as it is. A time in the past means no delay. The processor should then
+// return ErrDelayed, so the worker does not finalize the job; it is picked up
+// again once the delay is over. Ported from job.ts:1189-1199.
+func (j *Job) MoveToDelayed(ctx context.Context, until time.Time) error {
+	now := nowMillis()
+	delay := until.UnixMilli() - now
+	if delay < 0 {
+		delay = 0
+	}
+	if err := j.queue.scripts.moveToDelayed(ctx, j.ID, now, delay, j.token, true, nil); err != nil {
+		return err
+	}
+	j.Delay = delay
+	return nil
 }
 
 // MoveToWaitingChildrenOpts configures moveToWaitingChildren. Child, when set,

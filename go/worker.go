@@ -30,7 +30,8 @@ const (
 
 // Processor handles a single job. Returning a value completes the job; returning
 // an error fails it (subject to the retry policy). Return ErrWaitingChildren to
-// leave the job in the waiting-children state without finalising it.
+// leave the job in the waiting-children state without finalising it, and
+// ErrDelayed after Job.MoveToDelayed to defer it without spending an attempt.
 type Processor func(ctx context.Context, job *Job) (any, error)
 
 // Worker fetches jobs from a queue and runs them through a Processor. Construct it
@@ -361,9 +362,10 @@ func (w *Worker) processJob(ctx context.Context, job *Job) {
 
 	result, procErr := w.processor(pctx, job)
 	if procErr != nil {
-		if errors.Is(procErr, ErrWaitingChildren) {
-			// Parking a job for its children is not a failure: upstream returns
-			// before moveToFailed and records nothing (worker.ts:1093-1107).
+		if errors.Is(procErr, ErrWaitingChildren) || errors.Is(procErr, ErrDelayed) {
+			// Parking a job for its children, or deferring it with MoveToDelayed,
+			// is not a failure: upstream returns before moveToFailed and records
+			// nothing (worker.ts:1218-1230).
 			span.finish(nil)
 			return
 		}

@@ -22,6 +22,15 @@ var (
 	// telling the worker not to finalize the job because it now waits for children.
 	ErrWaitingChildren = errors.New("bullmq: job is waiting for children")
 
+	// ErrDelayed is a signal returned by a processor after Job.MoveToDelayed,
+	// telling the worker not to finalize the job: it has been put back in the
+	// delayed set without spending an attempt. Like ErrWaitingChildren it is not a
+	// failure — no retry, no failed event, no error on the span. Mirrors upstream's
+	// DelayedError (src/classes/errors/delayed-error.ts, worker.ts:1218-1230).
+	// Returned without a prior MoveToDelayed it leaves the job active until the
+	// stalled check recovers it, as upstream does.
+	ErrDelayed = errors.New("bullmq: job was moved to delayed")
+
 	// ErrExclusiveParentOptions is returned when more than one parent-failure
 	// policy (failParentOnFailure, continueParentOnFailure,
 	// ignoreDependencyOnFailure, removeDependencyOnFailure) is enabled on the same

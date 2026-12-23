@@ -148,6 +148,7 @@ so these cost nothing to grow into.
 | Promote / ChangeDelay / ChangePriority / Retry / Discard / Remove                        | ✅     |
 | GetChildrenValues / GetDependenciesCount                                                 | ✅     |
 | sizeLimit                                                                                | ✅     |
+| MoveToDelayed + ErrDelayed (defer without spending an attempt, upstream `DelayedError`)  | ✅     |
 
 ## Job options
 

@@ -187,3 +187,33 @@ func TestWaitingChildrenIsNotASpanError(t *testing.T) {
 	}
 	_ = errors.Is(ErrWaitingChildren, ErrWaitingChildren)
 }
+
+// Deferring a job with MoveToDelayed + ErrDelayed is not a failure either:
+// upstream treats DelayedError like WaitingChildrenError (worker.ts:1218-1230).
+func TestDelayedIsNotASpanError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	done := make(chan struct{}, 1)
+	tel := spanTestSetup(t, ctx, "span-dl", func(ctx context.Context, j *Job) (any, error) {
+		if err := j.MoveToDelayed(ctx, time.Now().Add(time.Hour)); err != nil {
+			return nil, err
+		}
+		select {
+		case done <- struct{}{}:
+		default:
+		}
+		return nil, ErrDelayed
+	}, nil)
+
+	<-done
+	eventually(t, 5*time.Second, func() bool { return tel.find("span-dl.process") != nil })
+
+	rec := tel.find("span-dl.process")
+	if rec.err != nil {
+		t.Errorf("process span recorded %v, want no error for a deferred job", rec.err)
+	}
+	if tel.find("span-dl.fail") != nil {
+		t.Errorf("a deferred job must not open a fail span (all: %v)", tel.names())
+	}
+}
