@@ -5,8 +5,8 @@ the same include-resolved Lua scripts (embedded from `rawScripts`), so a Go
 producer/consumer interoperates with any other BullMQ port. Interop is verified by
 cross-runtime tests against Node BullMQ (see `interop_test.go`, `cron_interop_test.go`).
 
-**Scripts are synced from upstream BullMQ v6** (6.4.1); interop tests run against
-`bullmq@6.4.1`. v6 dropped the separate `paused` list — pausing now only sets the
+**Scripts are synced from upstream BullMQ v6** (6.8.0); interop tests run against
+`bullmq@6.8.0`. v6 dropped the separate `paused` list — pausing now only sets the
 meta flag and deletes the marker, leaving jobs in `wait`. A queue shared with a
 pre-v6 runtime therefore disagrees about where paused jobs live; `Resume` migrates
 whatever a v5 runtime left in the legacy list back into `wait`.
@@ -18,6 +18,15 @@ gained the prioritized set, which is how a retried job now keeps its priority). 
 other script (the embed takes the directory whole, and diverging from upstream's set costs more
 than 14 extra SCRIPT LOADs in one pipelined preload) but **no bindings exist** — realtime
 messaging is not ported.
+
+The 6.8 bump changed no key count. It added `releaseParentIfNoPendingDependencies-2` (64
+scripts in all), which `FlowProducer` now runs once per parent at the end of the flow's
+transaction: every add of a flow defers its parent's release, so a child that already exists
+and is completed no longer releases the parent before its later siblings are inserted
+(upstream #4944). It also brought the deduplication `Reschedule` option, the delayed count
+before a timestamp (`GetDelayedCountBefore`), the global rate limit keeping its own window
+over a worker limiter, and an internal scheduler iteration count: `UpsertJobScheduler`
+ignores `RepeatOptions.Count`.
 
 That feature is worth watching rather than filing away. Upstream describes it as "a messaging
 layer between the nodes of a fleet" and "the first step towards reliable cross-node job
@@ -61,7 +70,7 @@ trigger to revisit.
 | Drain / Obliterate / Clean                                                           | ✅     |
 | RetryJobs / PromoteJobs                                                              | ✅     |
 | GetJob / GetJobs / per-state getters (waiting/active/completed/failed/delayed)       | ✅     |
-| GetJobCounts / per-state counts / GetCountsPerPriority                               | ✅     |
+| GetJobCounts / per-state counts / GetCountsPerPriority / GetDelayedCountBefore       | ✅     |
 | GetJobState / IsMaxed / GetMeta / GetVersion                                         | ✅     |
 | Remove / TrimEvents                                                                  | ✅     |
 | SetGlobalConcurrency / GetGlobalConcurrency / RemoveGlobalConcurrency                | ✅     |
@@ -158,7 +167,7 @@ failParentOnFailure / removeDependencyOnFailure / ignoreDependencyOnFailure /
 continueParentOnFailure ✅ · keepLogs ✅ · sizeLimit ✅ · telemetry ✅ (trace propagation via tm)
 
 All of upstream's deduplication options are modelled: `ID`, `TTL`, `Extend`, `Replace`,
-`KeepLastIfActive`. Which branch wins is left to the scripts — only the fields the caller
+`Reschedule`, `KeepLastIfActive`. Which branch wins is left to the scripts — only the fields the caller
 set are sent, since an explicit zero is a different branch than an absent field. What
 happens to an add that hits a held key depends on the holder: **waiting** → it collapses
 into the queued job; **active** → it is dropped, unless `KeepLastIfActive` parks it and
@@ -381,7 +390,9 @@ simply wrong about upstream are not here: those are in git history.
 
 ### Upstream bugs found while porting
 
-All still present in 6.4.1.
+All still present in 6.8.0 (re-checked against upstream master, 2026-12-23). For 4,
+upstream now refuses only `keepLastIfActive` on a node with a parent; the other
+deduplication branches still return before linking the child.
 
 1. **Flow nodes declared without `opts` lose the trace context.** `addNode` attaches the
    propagation metadata only when `node.opts` exists (`flow-producer.ts:394`), so

@@ -159,6 +159,7 @@ q.Add(ctx, "recalc", data, &bullmq.JobOptions{Deduplication: &bullmq.Deduplicati
 	KeepLastIfActive: true, // an add during processing is parked, not dropped
 	// TTL / Extend:  bound or refresh how long the key is held
 	// Replace:       swap the record of a holder that is still delayed
+	// Reschedule:    move a holder that is still delayed to this add's delay
 }})
 ```
 
@@ -168,8 +169,9 @@ q.Add(ctx, "recalc", data, &bullmq.JobOptions{Deduplication: &bullmq.Deduplicati
   survives, so a key never has more than one active and one waiting job. Note the add
   returns the **active** job's id; the parked payload runs under its own id, reported by
   the `deduplicated` event as `deduplicatedJobId`;
-- holder **delayed** — `Replace` removes it and takes the key; without it the add
-  collapses. `Replace` cannot reach a job that already started.
+- holder **delayed** — `Replace` removes it and takes the key; `Reschedule` keeps it (id
+  and data) but moves it to this add's delay; without either the add collapses. Neither
+  can reach a job that already started.
 
 `Deduplication` works on the **root** of a flow: a second add of the same key succeeds and
 returns the existing root's id, with no children (nothing was created the second time).
