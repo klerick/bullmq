@@ -49,7 +49,11 @@ type RepeatOptions struct {
 	EndDate     int64  // ms epoch; stop after this
 	Tz          string // timezone (cron only)
 	Immediately bool   // run the first iteration now
-	Count       int    // current iteration count (internal)
+	// Count is the scheduler's current iteration count. It is internal: the
+	// worker carries it from one iteration to the next, and UpsertJobScheduler
+	// ignores it, so a declared scheduler always starts at iteration 1 (upstream
+	// #5109 took it out of the public repeat options for the same reason).
+	Count int
 }
 
 // JobSchedulerJSON is the stored representation of a scheduler.
@@ -74,6 +78,10 @@ type JobSchedulerJSON struct {
 // have the defaults applied a second time — upstream keeps them apart the same
 // way, by calling the job scheduler directly (worker.ts:1002).
 func (q *Queue) UpsertJobScheduler(ctx context.Context, id string, repeat RepeatOptions, name string, data any, opts *JobOptions) (*Job, error) {
+	// The iteration count belongs to the worker, which threads it through
+	// upsertSchedulerTemplate; a caller's value is dropped, as upstream drops it
+	// ({...repeatOpts, count: undefined}, job-scheduler.ts).
+	repeat.Count = 0
 	opts = q.jobOpts(opts)
 	tmpl := map[string]any{}
 	if opts != nil {
