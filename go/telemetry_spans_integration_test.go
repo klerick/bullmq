@@ -217,3 +217,23 @@ func TestDelayedIsNotASpanError(t *testing.T) {
 		t.Errorf("a deferred job must not open a fail span (all: %v)", tel.names())
 	}
 }
+
+// The process span records the processor's own error, as upstream does since
+// #4915 (worker.ts recordException(err) on the processing span): the very value
+// the processor returned, not a wrapper added while finalising it.
+func TestProcessSpanRecordsTheJobError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	jobErr := errors.New("payment declined")
+	tel := spanTestSetup(t, ctx, "span-err", func(ctx context.Context, j *Job) (any, error) {
+		return nil, jobErr
+	}, &JobOptions{Attempts: 1})
+
+	// The process span closes last, after the fail span nested in it.
+	eventually(t, 5*time.Second, func() bool { return tel.find("span-err.process") != nil })
+	rec := tel.find("span-err.process")
+	if rec.err != jobErr {
+		t.Errorf("process span recorded %v, want the processor's own error %v", rec.err, jobErr)
+	}
+}
