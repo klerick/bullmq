@@ -13,9 +13,9 @@ const queue = new Queue({
   limiter: {
     max: 5,
     duration: 5000,
-    bounceBack: true, // important
+    bounceBack: true // important
   },
-  ...queueOptions,
+  ...queueOptions
 });
 queue.add({ random_attr: 'random_value' });
 ```

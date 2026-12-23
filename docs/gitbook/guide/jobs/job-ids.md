@@ -14,7 +14,14 @@ The main reason to be able to specify a custom id is in cases when you want to a
 Jobs that are removed from the queue (either manually, or when using settings such as `removeOnComplete`/`removeOnFailed`) will **not** be considered as duplicates, meaning that you can add the same job id many times over as long as the previous job has already been removed from the queue.
 {% endhint %}
 
+{% hint style="warning" %}
+Jobs that are still kept do count as duplicates, and that includes failed jobs. With the default `removeOnFail: false`, a job that failed keeps its id, so adding a job with the same id again is ignored and the work does not run again. To run it again, call `retry()` on the existing job (see [Retrying failing jobs](retrying-job.md)), or remove it before adding it.
+{% endhint %}
+
 In order to specify a custom job id, use the `jobId` option when adding jobs to the queue:
+
+{% tabs %}
+{% tab title="TypeScript" %}
 
 ```typescript
 await myQueue.add(
@@ -25,6 +32,79 @@ await myQueue.add(
   },
 );
 ```
+
+{% endtab %}
+
+{% tab title="Python" %}
+
+```python
+await queue.add(
+    'wall',
+    {'color': 'pink'},
+    {
+        'jobId': custom_job_id,
+    },
+)
+```
+
+{% endtab %}
+
+{% tab title="Elixir" %}
+
+```elixir
+BullMQ.Queue.add("Paint", "wall", %{color: "pink"},
+  connection: :my_redis,
+  job_id: custom_job_id
+)
+```
+
+{% endtab %}
+
+{% tab title=".NET" %}
+
+```csharp
+await queue.AddAsync("wall", new { color = "pink" }, new JobsOptions
+{
+    JobId = customJobId,
+});
+```
+
+{% endtab %}
+
+{% tab title="Rust" %}
+
+```rust
+queue
+    .add("wall", serde_json::json!({ "color": "pink" }))
+    .job_id(custom_job_id)
+    .await?;
+```
+
+{% endtab %}
+
+{% tab title="Go" %}
+
+```go
+_, err := queue.Add(ctx, "wall", map[string]string{"color": "pink"}, &bullmq.JobOptions{
+	JobID: customJobID,
+})
+if err != nil {
+	log.Fatal(err)
+}
+```
+
+{% endtab %}
+
+{% tab title="PHP" %}
+
+```php
+$queue->add('wall', ['color' => 'pink'], [
+    'jobId' => $customJobId,
+]);
+```
+
+{% endtab %}
+{% endtabs %}
 
 {% hint style="danger" %}
 Custom job ids must not contain the **:** separator as it will be translated in 2 different values, since we are also following Redis naming convention. So if you need to add a separator, use a different value, for example **-**, **\_**.

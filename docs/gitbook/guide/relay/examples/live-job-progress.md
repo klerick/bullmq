@@ -40,24 +40,20 @@ const worker = new Worker(
 );
 
 worker.on('completed', (job, result) => {
-  void relay
-    .publish(
-      topic(job.id!, 'status'),
-      { state: 'completed', url: result.url },
-      { retain: 24 * HOUR },
-    )
-    .catch(console.error);
+  void relay.publish(
+    topic(job.id!, 'status'),
+    { state: 'completed', url: result.url },
+    { retain: 24 * HOUR },
+  ).catch(console.error);
 });
 
 worker.on('failed', (job, err) => {
   if (job) {
-    void relay
-      .publish(
-        topic(job.id!, 'status'),
-        { state: 'failed', reason: err.message },
-        { retain: 24 * HOUR },
-      )
-      .catch(console.error);
+    void relay.publish(
+      topic(job.id!, 'status'),
+      { state: 'failed', reason: err.message },
+      { retain: 24 * HOUR },
+    ).catch(console.error);
   }
 });
 ```

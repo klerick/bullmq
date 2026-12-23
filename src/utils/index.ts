@@ -1,6 +1,6 @@
-import { EventEmitter } from 'events';
+import { EventEmitter } from 'node:events';
 import { AbortController } from '../classes/abort-controller';
-export { randomUUID } from 'crypto';
+export { randomUUID } from 'node:crypto';
 
 import {
   ConnectionClosedError,
@@ -251,7 +251,7 @@ export function getParentKey(opts: ParentOptions): string | undefined {
 }
 
 export const clientCommandMessageReg =
-  /ERR unknown command ['`]\s*client\s*['`]/;
+  /ERR unknown command ['`]\s*client\s*['`]/i;
 
 export const DELAY_TIME_5 = 5000;
 

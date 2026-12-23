@@ -10,4 +10,4 @@ Telemetry is very useful for large applications where you want to get a detailed
 
 ## Read more:
 
-- 💡 [How to monitor and manage BullMQ queues](https://bullmq.io/articles/guides/monitoring-bullmq-queues/), an overview of dashboards, metrics and alerts for BullMQ
+* 💡 [How to monitor and manage BullMQ queues](https://bullmq.io/articles/guides/monitoring-bullmq-queues/), an overview of dashboards, metrics and alerts for BullMQ

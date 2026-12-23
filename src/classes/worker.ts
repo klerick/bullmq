@@ -1,6 +1,6 @@
-import * as fs from 'fs';
-import { URL } from 'url';
-import * as path from 'path';
+import * as fs from 'node:fs';
+import { URL } from 'node:url';
+import * as path from 'node:path';
 import { AbortController } from './abort-controller';
 
 import {
@@ -1080,7 +1080,7 @@ export class Worker<
               ProgressType
             >>(
               () => {
-                this.lockManager.untrackJob(job.id);
+                this.lockManager.untrackJob(job.id, token);
                 return this.handleFailed(
                   new UnrecoverableError(unrecoverableErrorMessage),
                   job,
@@ -1108,7 +1108,7 @@ export class Worker<
             ProgressType
           >>(
             () => {
-              this.lockManager.untrackJob(job.id);
+              this.lockManager.untrackJob(job.id, token);
               return this.handleCompleted(
                 result,
                 job,
@@ -1127,7 +1127,7 @@ export class Worker<
             ProgressType
           >>(
             () => {
-              this.lockManager.untrackJob(job.id);
+              this.lockManager.untrackJob(job.id, token);
               return this.handleFailed(
                 <Error>err,
                 job,
@@ -1140,7 +1140,7 @@ export class Worker<
           );
           return failed;
         } finally {
-          this.lockManager.untrackJob(job.id);
+          this.lockManager.untrackJob(job.id, token);
           const now = Date.now();
 
           span?.setAttributes({
@@ -1235,6 +1235,7 @@ export class Worker<
 
       this.emit('failed', job, err, 'active');
 
+      span?.recordException(err);
       span?.addEvent('job failed', {
         [TelemetryAttributes.JobFailedReason]: err.message,
       });
