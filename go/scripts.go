@@ -871,10 +871,21 @@ func transformStateType(t string) string {
 
 // getCounts returns the job count for each requested type. From getCounts-1.lua.
 func (s *scripts) getCounts(ctx context.Context, types []string) ([]int64, error) {
+	return s.getCountsBefore(ctx, types, 0)
+}
+
+// getCountsBefore is getCounts with a cutoff for the delayed set: when
+// delayedBefore (ms) is positive it goes first in ARGV and "delayed" counts only
+// the jobs due strictly before it. getCounts-1.lua tells the two forms apart by
+// whether ARGV[1] parses as a number (redis-queue-backend.ts getCountsArgs).
+func (s *scripts) getCountsBefore(ctx context.Context, types []string, delayedBefore int64) ([]int64, error) {
 	keys := []string{s.keys.KeyPrefix()}
-	args := make([]any, len(types))
-	for i, t := range types {
-		args[i] = transformStateType(t)
+	args := make([]any, 0, len(types)+1)
+	if delayedBefore > 0 {
+		args = append(args, delayedBefore)
+	}
+	for _, t := range types {
+		args = append(args, transformStateType(t))
 	}
 	res, err := s.run(ctx, "getCounts", keys, args...)
 	if err != nil {

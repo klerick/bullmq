@@ -187,6 +187,22 @@ func (q *Queue) GetFailedCount(ctx context.Context) (int64, error) {
 func (q *Queue) GetDelayedCount(ctx context.Context) (int64, error) {
 	return q.singleCount(ctx, "delayed")
 }
+
+// GetDelayedCountBefore returns the number of delayed jobs due strictly before
+// the given time; a job due exactly at it is not counted. Upstream's
+// getDelayedCount(timestamp) (queue-getters.ts, #5026), kept as its own method so
+// GetDelayedCount keeps its signature.
+func (q *Queue) GetDelayedCountBefore(ctx context.Context, before time.Time) (int64, error) {
+	ms := before.UnixMilli()
+	if ms <= 0 {
+		return 0, nil // nothing can be due before the epoch, and 0 would mean "no cutoff"
+	}
+	counts, err := q.scripts.getCountsBefore(ctx, []string{"delayed"}, ms)
+	if err != nil || len(counts) == 0 {
+		return 0, err
+	}
+	return counts[0], nil
+}
 func (q *Queue) GetPrioritizedCount(ctx context.Context) (int64, error) {
 	return q.singleCount(ctx, "prioritized")
 }
